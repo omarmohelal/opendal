@@ -230,8 +230,7 @@ pub(crate) fn parse_error(ctx: ErrorContext, resp: Response<Buffer>) -> Error {
 
     let (mut kind, mut retryable) = match parts.status {
         StatusCode::NOT_FOUND => (ErrorKind::NotFound, false),
-        // Some services (like owncloud) return 403 while file locked.
-        StatusCode::FORBIDDEN => (ErrorKind::PermissionDenied, true),
+        StatusCode::FORBIDDEN => (ErrorKind::PermissionDenied, false),
         // Allowing retry for resource locked.
         StatusCode::LOCKED => (ErrorKind::Unexpected, true),
         StatusCode::INTERNAL_SERVER_ERROR
@@ -422,5 +421,18 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[test]
+    fn forbidden_is_not_retried() {
+        let resp = Response::builder()
+            .status(StatusCode::FORBIDDEN)
+            .body(Buffer::from("error code: 1020"))
+            .unwrap();
+
+        let err = parse_error(ErrorContext::new(ServiceOperation("Test")), resp);
+
+        assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+        assert!(!err.is_temporary());
     }
 }

@@ -287,7 +287,7 @@ pub(crate) fn parse_error(ctx: ErrorContext, resp: Response<Buffer>) -> Error {
     };
 
     let message = match serde_json::from_slice::<DbfsError>(&bs) {
-        Ok(dbfs_error) => format!("{:?}", dbfs_error.message),
+        Ok(dbfs_error) => format!("{dbfs_error:?}"),
         Err(_) => String::from_utf8_lossy(&bs).into_owned(),
     };
 
@@ -475,5 +475,18 @@ mod tests {
         assert_eq!(sub_core.dbfs_path("/"), "/workspace");
         assert_eq!(sub_core.dbfs_path("dir/"), "/workspace/dir");
         assert_eq!(sub_core.dbfs_path("file.txt"), "/workspace/file.txt");
+    }
+
+    #[test]
+    fn parse_error_keeps_the_error_code() {
+        let body = r#"{"error_code":"RESOURCE_DOES_NOT_EXIST","message":"No file exists."}"#;
+        let resp = Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Buffer::from(body))
+            .unwrap();
+
+        let message = parse_error(ErrorContext::new(ServiceOperation("Test")), resp).to_string();
+
+        assert!(message.contains("RESOURCE_DOES_NOT_EXIST"), "{message}");
     }
 }
