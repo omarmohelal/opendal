@@ -54,8 +54,8 @@ impl RpPresign {
 
 /// PresignedRequest is a presigned request return by `presign`.
 ///
-/// Its [`Debug`] output redacts credentials in the URI. Use [`Self::uri`] to
-/// get the URI to send.
+/// Its [`Debug`] output redacts credentials in the URI and in headers. Use
+/// [`Self::uri`] and [`Self::header`] to get the values to send.
 #[derive(Clone)]
 pub struct PresignedRequest {
     method: http::Method,
@@ -66,12 +66,29 @@ pub struct PresignedRequest {
 impl Debug for PresignedRequest {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let uri = HttpUri::new(self.uri.to_string());
+        let mut headers = self.headers.clone();
+        for (name, value) in headers.iter_mut() {
+            if is_credential_header(name.as_str()) {
+                value.set_sensitive(true);
+            }
+        }
         f.debug_struct("PresignedRequest")
             .field("method", &self.method)
             .field("uri", &format_args!("{}", uri.redacted_uri()))
-            .field("headers", &self.headers)
+            .field("headers", &headers)
             .finish()
     }
+}
+
+/// Whether a header carries a credential or an encryption key.
+fn is_credential_header(name: &str) -> bool {
+    matches!(
+        name,
+        "authorization" | "proxy-authorization" | "cookie" | "cookie2"
+    ) || name.ends_with("-security-token")
+        || name.ends_with("-session-token")
+        || name.ends_with("-encryption-key")
+        || name.ends_with("-customer-key")
 }
 
 impl PresignedRequest {
@@ -246,6 +263,34 @@ mod tests {
         assert_eq!("application/json", req.headers().get(CONTENT_TYPE).unwrap());
 
         Ok(())
+    }
+
+    #[test]
+    fn test_presigned_request_debug_redacts_credential_headers() {
+        let mut headers = HeaderMap::new();
+        for name in [
+            "authorization",
+            "cookie",
+            "x-amz-security-token",
+            "x-amz-server-side-encryption-customer-key",
+            "x-goog-encryption-key",
+        ] {
+            headers.insert(name, http::HeaderValue::from_static("secret-value"));
+        }
+        headers.insert(CONTENT_TYPE, http::HeaderValue::from_static("text/plain"));
+        let req = PresignedRequest::new(
+            Method::GET,
+            Uri::from_static("https://example.com/object"),
+            headers,
+        );
+
+        let debug = format!("{req:?}");
+
+        assert!(!debug.contains("secret-value"), "{debug}");
+        assert!(debug.contains("text/plain"), "{debug}");
+        // Only the debug output is redacted, not the values to send.
+        assert_eq!(req.header()["authorization"], "secret-value");
+        assert!(!req.header()["authorization"].is_sensitive());
     }
 
     #[test]

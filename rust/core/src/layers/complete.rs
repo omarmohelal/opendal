@@ -352,13 +352,17 @@ impl<R: oio::Read> oio::Read for CompleteReader<R> {
     }
 
     async fn read(&self, range: BytesRange) -> Result<(RpRead, Buffer)> {
-        let size = if range.is_suffix() {
-            None
-        } else {
-            range.size()
-        };
         let (rp, buffer) = self.inner.read(range).await?;
-        check_complete(size, buffer.len() as u64)?;
+        let actual = buffer.len() as u64;
+        let mut expected = range.size();
+        if range.is_suffix() {
+            // A suffix can return fewer bytes, but only if the object is shorter.
+            expected = match rp.metadata().filter(|metadata| metadata.is_file()) {
+                Some(metadata) => expected.map(|size| size.min(metadata.content_length())),
+                None => expected.filter(|size| actual > *size),
+            };
+        }
+        check_complete(expected, actual)?;
         Ok((rp, buffer))
     }
 }
@@ -683,6 +687,54 @@ mod tests {
 
     fn incomplete_copy_metadata() -> Metadata {
         MetadataBuilder::unknown().build()
+    }
+
+    struct MockSuffixReader {
+        returned: &'static [u8],
+        content_length: Option<u64>,
+    }
+
+    impl oio::Read for MockSuffixReader {
+        async fn open(&self, _: BytesRange) -> Result<(RpRead, Box<dyn oio::ReadStreamDyn>)> {
+            unreachable!("only read is exercised")
+        }
+
+        async fn read(&self, _: BytesRange) -> Result<(RpRead, Buffer)> {
+            let metadata = match self.content_length {
+                Some(length) => MetadataBuilder::file(length).build(),
+                None => MetadataBuilder::unknown().build(),
+            };
+            Ok((RpRead::new(metadata), Buffer::from(self.returned)))
+        }
+    }
+
+    #[tokio::test]
+    async fn test_read_checks_suffix_length() {
+        // (suffix size, returned bytes, object length, accepted)
+        let cases: [(u64, &'static [u8], Option<u64>, bool); 7] = [
+            (4, b"6789", Some(10), true),
+            (4, b"01", Some(2), true),
+            (4, b"89", Some(10), false),
+            (4, b"56789", Some(10), false),
+            (4, b"01", Some(3), false),
+            (4, b"89", None, true),
+            (4, b"56789", None, false),
+        ];
+
+        for (size, returned, content_length, accepted) in cases {
+            let reader = CompleteReader::new(MockSuffixReader {
+                returned,
+                content_length,
+            });
+
+            let result = oio::Read::read(&reader, BytesRange::suffix(size)).await;
+
+            assert_eq!(
+                result.is_ok(),
+                accepted,
+                "suffix {size}, returned {returned:?}, length {content_length:?}"
+            );
+        }
     }
 
     #[tokio::test]
