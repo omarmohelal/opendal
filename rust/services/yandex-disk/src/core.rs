@@ -388,8 +388,6 @@ pub struct Embedded {
     pub items: Vec<MetainformationResponse>,
 }
 
-use quick_xml::de;
-
 /// YandexDiskError is the error returned by YandexDisk service.
 #[derive(Default, Debug, Deserialize)]
 #[allow(unused)]
@@ -426,7 +424,7 @@ pub(crate) fn parse_error(ctx: ErrorContext, resp: Response<Buffer>) -> Error {
         _ => (ErrorKind::Unexpected, false),
     };
 
-    let (message, _yandex_disk_err) = de::from_reader::<_, YandexDiskError>(bs.clone().reader())
+    let (message, _yandex_disk_err) = serde_json::from_slice::<YandexDiskError>(&bs)
         .map(|yandex_disk_err| (format!("{yandex_disk_err:?}"), Some(yandex_disk_err)))
         .unwrap_or_else(|_| (String::from_utf8_lossy(&bs).into_owned(), None));
 
@@ -480,5 +478,21 @@ mod tests {
 
             assert_eq!(err.kind(), res.1);
         }
+    }
+
+    #[test]
+    fn parse_error_reads_json_body() {
+        let body = r#"{"message":"No such file","description":"Resource not found.","error":"DiskNotFoundError"}"#;
+        let resp = Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Buffer::from(body))
+            .unwrap();
+
+        let message = parse_error(ErrorContext::new(ServiceOperation("Test")), resp).to_string();
+
+        assert!(
+            message.contains(r#"error: "DiskNotFoundError""#),
+            "{message}"
+        );
     }
 }

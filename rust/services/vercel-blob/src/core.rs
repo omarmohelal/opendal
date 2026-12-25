@@ -463,11 +463,9 @@ pub struct UploadPartResponse {
     pub etag: String,
 }
 
-use quick_xml::de;
-
 /// VercelBlobError is the error returned by VercelBlob service.
 #[derive(Default, Debug, Deserialize)]
-#[serde(default)]
+#[allow(unused)]
 struct VercelBlobError {
     error: VercelBlobErrorDetail,
 }
@@ -503,7 +501,7 @@ pub(crate) fn parse_error(ctx: ErrorContext, resp: Response<Buffer>) -> Error {
         _ => (ErrorKind::Unexpected, false),
     };
 
-    let (message, _vercel_blob_err) = de::from_reader::<_, VercelBlobError>(bs.clone().reader())
+    let (message, _vercel_blob_err) = serde_json::from_slice::<VercelBlobError>(&bs)
         .map(|vercel_blob_err| (format!("{vercel_blob_err:?}"), Some(vercel_blob_err)))
         .unwrap_or_else(|_| (String::from_utf8_lossy(&bs).into_owned(), None));
 
@@ -561,5 +559,28 @@ mod tests {
 
         assert_eq!(out.error.code, "forbidden");
         assert_eq!(out.error.message, Some("Invalid token".to_string()));
+    }
+
+    #[test]
+    fn parse_error_reads_json_body() {
+        let parse = |body: &'static str| {
+            let resp = Response::builder()
+                .status(StatusCode::FORBIDDEN)
+                .body(Buffer::from(body))
+                .unwrap();
+            parse_error(ErrorContext::new(ServiceOperation("Test")), resp).to_string()
+        };
+
+        let message = parse(r#"{"error":{"code":"forbidden","message":"Invalid token"}}"#);
+        assert!(message.contains(r#"code: "forbidden""#), "{message}");
+
+        // Bodies in any other shape are kept as they are.
+        for body in [
+            r#"{"detail":"proxy refused"}"#,
+            "<html>proxy refused</html>",
+        ] {
+            let message = parse(body);
+            assert!(message.contains(body), "{message}");
+        }
     }
 }
