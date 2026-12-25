@@ -157,6 +157,14 @@ impl<ONE: oio::Write, TWO: oio::Write, THREE: oio::Write> oio::Write
         }
     }
 
+    async fn copy_from(&mut self, path: &str, args: OpRead, range: BytesRange) -> Result<()> {
+        match self {
+            Self::One(v) => v.copy_from(path, args, range).await,
+            Self::Two(v) => v.copy_from(path, args, range).await,
+            Self::Three(v) => v.copy_from(path, args, range).await,
+        }
+    }
+
     async fn close(&mut self) -> Result<Metadata> {
         match self {
             Self::One(v) => v.close().await,
@@ -228,6 +236,66 @@ where
             Self::Two(v) => v.next().await,
             Self::Three(v) => v.next().await,
             Self::Four(v) => v.next().await,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct CopyWriter {
+        fail: bool,
+        calls: Vec<(String, BytesRange)>,
+    }
+
+    impl oio::Write for CopyWriter {
+        async fn write(&mut self, _: Buffer) -> Result<()> {
+            unreachable!("copy_from must not fall back to write")
+        }
+
+        async fn copy_from(&mut self, path: &str, _: OpRead, range: BytesRange) -> Result<()> {
+            self.calls.push((path.to_string(), range));
+            if self.fail {
+                return Err(Error::new(ErrorKind::ConditionNotMatch, "copy failed"));
+            }
+            Ok(())
+        }
+
+        async fn close(&mut self) -> Result<Metadata> {
+            unreachable!("copy_from must not close the writer")
+        }
+
+        async fn abort(&mut self) -> Result<()> {
+            unreachable!("copy_from must not abort the writer")
+        }
+    }
+
+    #[tokio::test]
+    async fn three_ways_forwards_copy_from() {
+        type Writer = ThreeWays<CopyWriter, CopyWriter, CopyWriter>;
+
+        let range = BytesRange::new(2, Some(3));
+        for fail in [false, true] {
+            let inner = || CopyWriter {
+                fail,
+                calls: Vec::new(),
+            };
+            for mut writer in [
+                Writer::One(inner()),
+                Writer::Two(inner()),
+                Writer::Three(inner()),
+            ] {
+                let result =
+                    oio::Write::copy_from(&mut writer, "source", OpRead::default(), range).await;
+                assert_eq!(
+                    result.err().map(|err| err.kind()),
+                    fail.then_some(ErrorKind::ConditionNotMatch)
+                );
+
+                let (Writer::One(inner) | Writer::Two(inner) | Writer::Three(inner)) = writer;
+                assert_eq!(inner.calls, [("source".to_string(), range)]);
+            }
         }
     }
 }
